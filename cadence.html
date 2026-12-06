@@ -152,6 +152,11 @@ button:disabled{opacity:.45;cursor:default}
 .hist li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
 .hist li:last-child{border-bottom:0}
 .hist li > div{min-width:0}
+#histList li{flex-wrap:wrap}
+#histList li > div:first-child{flex:1}
+.hacts{display:flex;gap:6px;flex-shrink:0}
+.hpick{flex-basis:100%;display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:var(--raised)}
+.hpick button{justify-content:flex-start;text-align:left;width:100%;font-weight:400}
 .hist small{display:block;color:var(--muted);font-size:.82rem}
 .hist .t{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 
@@ -1023,7 +1028,7 @@ function renderHome(){
     return;
   }
   box.innerHTML = `<div class="hist"><div class="t"><span class="pill t-${L.type}">${TYPES[L.type].l}</span><strong>${esc(L.name)}</strong></div>
-    <small class="hint">${fmtDate(L.date, {weekday:'long', day:'numeric', month:'long'})} · ${L.dur} min${L.feel ? ' · ' + FEELS[L.feel] : ''}</small></div>
+    <small class="hint">${fmtDate(L.date, {weekday:'long', day:'numeric', month:'long'})} · ${L.dur} min${L.feel ? ' · ' + FEELS[L.feel] : ''}${L.gm ? ' · ' + esc(gmLine(L.gm)) : ''}</small></div>
     <ul class="hist lastlist" style="margin-top:8px">${L.items.slice(0, 6).map(it => `<li><small>${esc(it.n)}</small><b>${esc(setsText(it))}</b></li>`).join('')}</ul>`;
 }
 const FEELS = {facile:'Facile', correct:'Correct', difficile:'Difficile'};
@@ -1090,10 +1095,35 @@ function renderProgress(){
   S.sessions.slice().reverse().slice(0, 40).forEach(s => {
     const li = document.createElement('li');
     li.innerHTML = `<div><div class="t"><span class="pill t-${s.type}">${TYPES[s.type].l}</span><strong>${esc(s.name)}</strong></div>
-      <small>${fmtDate(s.date)} · ${s.type === 'sport' || s.src ? esc(sportLine(s)) : s.dur + ' min' + (s.feel ? ' · ' + FEELS[s.feel] : '')}${s.ex ? ' · exemple' : ''}</small></div>`;
+      <small>${fmtDate(s.date)} · ${s.type === 'sport' || s.src ? esc(sportLine(s)) : s.dur + ' min' + (s.feel ? ' · ' + FEELS[s.feel] : '')}${s.gm ? ' · ' + esc(gmLine(s.gm)) : ''}${s.ex ? ' · exemple' : ''}</small></div>`;
+    const acts = document.createElement('div'); acts.className = 'hacts';
+    if (s.gm){
+      const un = document.createElement('button'); un.type = 'button'; un.className = 'small'; un.textContent = 'Dissocier';
+      un.title = 'Séparer l’activité ' + (s.gm.src || 'de la montre') + ' de cette séance';
+      un.addEventListener('click', () => { hcUnlink(s); saveAll(); renderProgress(); });
+      acts.appendChild(un);
+    } else if (!s.src && hcCandidates(s).length){
+      const as = document.createElement('button'); as.type = 'button'; as.className = 'small'; as.textContent = 'Associer';
+      as.title = 'Associer à une activité importée de ta montre';
+      as.addEventListener('click', () => {
+        const box = li.querySelector('.hpick');
+        if (box){ box.remove(); return; }
+        const pick = document.createElement('div'); pick.className = 'hpick';
+        pick.innerHTML = '<p class="hint">Même entraînement que :</p>';
+        hcCandidates(s).forEach(i => {
+          const b = document.createElement('button'); b.type = 'button'; b.className = 'small';
+          const hm = i.st ? new Date(i.st).toLocaleTimeString('fr-CA', {hour:'2-digit', minute:'2-digit'}) : '';
+          b.textContent = `${i.name} · ${fmtDate(i.date)}${hm ? ' ' + hm : ''} · ${i.dur} min · ${i.src}`;
+          b.addEventListener('click', () => { hcLink(s, i); sortSessions(); saveAll(); renderProgress(); });
+          pick.appendChild(b);
+        });
+        li.appendChild(pick);
+      });
+      acts.appendChild(as);
+    }
     const del = document.createElement('button'); del.type = 'button'; del.className = 'small'; del.textContent = 'Supprimer';
     armButton(del, 'Confirmer ?', () => { S.sessions = S.sessions.filter(x => x.id !== s.id); saveAll(); renderProgress(); });
-    li.appendChild(del); ol.appendChild(li);
+    acts.appendChild(del); li.appendChild(acts); ol.appendChild(li);
   });
 }
 function renderSportStats(){
@@ -1621,7 +1651,7 @@ function cSpeak(){
 }
 function cStart(){
   ensureAudio(); P.running = true;
-  if (!P.started){ P.started = true; $('cOpts').disabled = true; cGo(P.idx, true); } else P.endAt = performance.now() + P.remMs;
+  if (!P.started){ P.started = true; P.t0 = Date.now(); $('cOpts').disabled = true; cGo(P.idx, true); } else P.endAt = performance.now() + P.remMs;
   clearInterval(P.timer); P.timer = setInterval(cTick, 100); wake(); cButtons();
 }
 function cPause(){ P.remMs = P.endAt - performance.now(); P.running = false; clearInterval(P.timer); hush(); unwake(); cButtons(); }
@@ -1706,8 +1736,9 @@ function cShowLog(){
       : p.ex.map(e => ({n:e.n, unit:'s', sets:[{r:p.work}]}));
     const f = document.querySelector('#cLog input[name="feel"]:checked');
     const dur = Math.round(P.steps.reduce((a, s) => a + s.d, 0) / 60);
-    S.sessions.push({id:uid(), date:ymd(new Date()), pid:p.id, name:p.name, type:p.type, dur, rounds:P.o.rounds, feel:f ? f.value : '', items});
-    sortSessions(); saveAll(); closeOverlay(); location.hash = 'progres';
+    const en = Date.now();
+    S.sessions.push({id:uid(), date:ymd(new Date()), st:P.t0 || en - dur * 60000, en, pid:p.id, name:p.name, type:p.type, dur, rounds:P.o.rounds, feel:f ? f.value : '', items});
+    hcLinkAll(); sortSessions(); saveAll(); closeOverlay(); location.hash = 'progres';
   });
 }
 
@@ -1811,8 +1842,8 @@ function sShowDone(){
   $('sBack').addEventListener('click', () => { box.hidden = true; });
   $('sSave').addEventListener('click', () => {
     const f = document.querySelector('#sDone input[name="sfeel"]:checked');
-    S.sessions.push({id:uid(), date:ymd(new Date()), pid:P.p.id, name:P.p.name, type:P.p.type, dur:mins, feel:f ? f.value : '', items:done});
-    sortSessions(); saveAll(); say('Séance enregistrée. Beau travail.'); closeOverlay(); location.hash = 'progres';
+    S.sessions.push({id:uid(), date:ymd(new Date()), st:P.t0, en:Date.now(), pid:P.p.id, name:P.p.name, type:P.p.type, dur:mins, feel:f ? f.value : '', items:done});
+    hcLinkAll(); sortSessions(); saveAll(); say('Séance enregistrée. Beau travail.'); closeOverlay(); location.hash = 'progres';
   });
 }
 
@@ -2000,7 +2031,8 @@ function hcMerge(workouts){
   const cand = workouts.filter(w => w && w.startDate && w.endDate).map(hcToSession)
     .filter(s => s.en > s.st && s.dur >= 3)
     .sort((a, b) => HC_RANK(a.src) - HC_RANK(b.src));
-  const imported = S.sessions.filter(s => s.st), added = [];
+  // déjà importés : séances importées + activités déjà associées à une séance Cadence
+  const imported = S.sessions.filter(s => s.src).concat(S.sessions.filter(s => s.gm).map(s => s.gm)), added = [];
   for (const s of cand){
     if (HC.seen.includes(s.id)) continue;
     if (imported.concat(added).some(x => x.id === s.id || hcOverlap(x, s))){ HC.seen.push(s.id); continue; }
@@ -2027,6 +2059,34 @@ function hcMigrate(){
   saveAll();
   return n;
 }
+/* ---- association : une séance faite dans Cadence + la même activité enregistrée par la montre ----
+   L'activité importée est rangée dans la séance Cadence (champ gm) au lieu d'apparaître en double :
+   on garde exercices, séries et charges de Cadence, plus calories et fréquence cardiaque de la montre. */
+function hcLink(c, imp){
+  c.gm = Object.assign({}, imp);
+  if (!c.st && imp.st){ c.st = imp.st; c.en = imp.en; }
+  S.sessions = S.sessions.filter(x => x !== imp);
+}
+function hcUnlink(c){
+  if (!c.gm) return;
+  c.gmNo = (c.gmNo || []).concat(c.gm.id); // ne pas la réassocier automatiquement
+  S.sessions.push(c.gm); delete c.gm; sortSessions();
+}
+/* Associe automatiquement les séances Cadence datées aux activités importées qui se chevauchent dans le temps */
+function hcLinkAll(){
+  let n = 0;
+  S.sessions.filter(s => !s.src && !s.gm && s.st && s.en).forEach(c => {
+    const m = S.sessions.find(i => i.src && !(c.gmNo || []).includes(i.id) && hcOverlap(c, i));
+    if (m){ hcLink(c, m); n++; }
+  });
+  return n;
+}
+/* Activités importées proposées pour une association manuelle : même jour, la veille ou le lendemain */
+function hcCandidates(c){
+  const d = pd(c.date).getTime();
+  return S.sessions.filter(i => i.src && Math.abs(pd(i.date).getTime() - d) <= DAY);
+}
+const gmLine = g => [g.kcal ? g.kcal + ' kcal' : '', g.hr ? '♥ ' + g.hr + ' bpm' : '', '+ ' + (g.src || 'montre')].filter(Boolean).join(' · ');
 let hcBusy = false, hcLastRun = 0;
 async function hcSync(manual){
   const H = HEALTH(), st = $('hcStatus');
@@ -2038,11 +2098,15 @@ async function hcSync(manual){
     const now = new Date(), from = HC.last ? new Date(new Date(HC.last).getTime() - 3 * DAY) : new Date(now.getTime() - 30 * DAY);
     const r = await H.queryWorkouts({startDate:from.toISOString(), endDate:now.toISOString(), includeHeartRate:true, includeRoute:false, includeSteps:false});
     const added = hcMerge((r && r.workouts) || []);
+    const linked = hcLinkAll(); if (linked) saveAll();
+    const alone = added.filter(s => S.sessions.includes(s));
     HC.last = now.toISOString(); hcSave();
-    st.textContent = added.length
-      ? (added.length === 1 ? '1 entraînement importé' : added.length + ' entraînements importés') + ' : ' + added.map(s => s.name).join(', ') + '.'
+    const parts = [];
+    if (alone.length) parts.push((alone.length === 1 ? '1 entraînement importé' : alone.length + ' entraînements importés') + ' : ' + alone.map(s => s.name).join(', '));
+    if (linked) parts.push(linked === 1 ? '1 activité associée à ta séance Cadence' : linked + ' activités associées à tes séances Cadence');
+    st.textContent = parts.length ? parts.join('. ') + '.'
       : 'À jour. Dernière vérification : ' + now.toLocaleTimeString('fr-CA', {hour:'2-digit', minute:'2-digit'}) + '.';
-    if (added.length && $('player').hidden && $('editor').hidden) route();
+    if ((added.length || linked) && $('player').hidden && $('editor').hidden) route();
   } catch(e){
     const m = String(e && e.message || e);
     st.textContent = /permission/i.test(m) ? 'Cadence n’a pas accès à tes entraînements. Touche « Permissions ».' : 'Import impossible : ' + m;
@@ -2080,7 +2144,7 @@ $('hcOn').addEventListener('change', e => { if (e.target.checked) hcEnable(); el
 $('hcNow').addEventListener('click', () => hcSync(true));
 $('hcPerm').addEventListener('click', () => { const H = HEALTH(); if (H) H.openHealthConnectSettings().catch(() => {}); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !P) hcSync(false); });
-if (hcMigrate() && $('player').hidden && $('editor').hidden) route();
+if ((hcMigrate() + (hcLinkAll() ? (saveAll(), 1) : 0)) && $('player').hidden && $('editor').hidden) route();
 hcUi();
 setTimeout(() => hcSync(false), 1500);
 $('bkLoad').addEventListener('click', () => { $('bkFile').value = ''; $('bkFile').click(); });
