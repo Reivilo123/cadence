@@ -155,6 +155,7 @@ button:disabled{opacity:.45;cursor:default}
 #histList li{flex-wrap:wrap}
 #histList li > div:first-child{flex:1}
 .hacts{display:flex;gap:6px;flex-shrink:0}
+.svSteps{margin:8px 0 10px;padding-left:20px}.svSteps li{margin:4px 0}
 .hpick{flex-basis:100%;display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:var(--raised)}
 .hpick button{justify-content:flex-start;text-align:left;width:100%;font-weight:400}
 .hist small{display:block;color:var(--muted);font-size:.82rem}
@@ -396,6 +397,29 @@ fieldset:disabled{opacity:.55}
         <button type="button" id="hcPerm">Permissions</button>
       </div>
       <p class="hint" id="hcStatus" aria-live="polite" style="margin-top:8px"></p>
+    </section>
+    <section class="card">
+      <h2 class="sec">Strava</h2>
+      <p class="hint">Ta montre publie déjà l’activité sur Strava. Cadence y ajoute le détail de ta séance : exercices, séries et charges, dans la description.</p>
+      <div id="svSetup">
+        <ol class="hint svSteps">
+          <li>Sur un ordinateur, ouvre <strong>strava.com/settings/api</strong> et crée une application (nom : Cadence, site web : n’importe lequel).</li>
+          <li>Dans « Authorization Callback Domain », écris <strong>localhost</strong>.</li>
+          <li>Copie ici le Client ID et le Client Secret, puis touche « Connecter ».</li>
+        </ol>
+        <label class="field">Client ID<input type="text" id="svId" inputmode="numeric" autocomplete="off"></label>
+        <label class="field">Client Secret<input type="password" id="svSecret" autocomplete="off"></label>
+        <div class="row-btns"><button type="button" class="primary" id="svConnect">Connecter</button></div>
+      </div>
+      <div id="svOn" hidden>
+        <label class="opt" for="svRename"><div>Renommer l’activité<small>L’activité Strava prend le nom de ta séance (ex. « Jambes » au lieu de « Musculation »).</small></div>
+          <span class="sw"><input type="checkbox" id="svRename"><span></span></span></label>
+        <div class="row-btns">
+          <button type="button" id="svNow">Envoyer maintenant</button>
+          <button type="button" id="svOff">Déconnecter</button>
+        </div>
+      </div>
+      <p class="hint" id="svStatus" aria-live="polite" style="margin-top:8px"></p>
     </section>
   </section>
 
@@ -1095,8 +1119,14 @@ function renderProgress(){
   S.sessions.slice().reverse().slice(0, 40).forEach(s => {
     const li = document.createElement('li');
     li.innerHTML = `<div><div class="t"><span class="pill t-${s.type}">${TYPES[s.type].l}</span><strong>${esc(s.name)}</strong></div>
-      <small>${fmtDate(s.date)} · ${s.type === 'sport' || s.src ? esc(sportLine(s)) : s.dur + ' min' + (s.feel ? ' · ' + FEELS[s.feel] : '')}${s.gm ? ' · ' + esc(gmLine(s.gm)) : ''}${s.ex ? ' · exemple' : ''}</small></div>`;
+      <small>${fmtDate(s.date)} · ${s.type === 'sport' || s.src ? esc(sportLine(s)) : s.dur + ' min' + (s.feel ? ' · ' + FEELS[s.feel] : '')}${s.gm ? ' · ' + esc(gmLine(s.gm)) : ''}${s.sv ? ' · ✓ Strava' : ''}${s.ex ? ' · exemple' : ''}</small></div>`;
     const acts = document.createElement('div'); acts.className = 'hacts';
+    if (SV && SV.refresh && !s.src && !s.ex && svSpan(s)){
+      const sb = document.createElement('button'); sb.type = 'button'; sb.className = 'small'; sb.textContent = s.sv ? 'Renvoyer' : 'Strava';
+      sb.title = 'Ajouter le détail de cette séance à l’activité Strava de la même heure';
+      sb.addEventListener('click', async () => { sb.disabled = true; sb.textContent = 'Envoi…'; await svSync(true, s); renderProgress(); svNote(); });
+      acts.appendChild(sb);
+    }
     if (s.gm){
       const un = document.createElement('button'); un.type = 'button'; un.className = 'small'; un.textContent = 'Dissocier';
       un.title = 'Séparer l’activité ' + (s.gm.src || 'de la montre') + ' de cette séance';
@@ -2147,6 +2177,138 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 if ((hcMigrate() + (hcLinkAll() ? (saveAll(), 1) : 0)) && $('player').hidden && $('editor').hidden) route();
 hcUi();
 setTimeout(() => hcSync(false), 1500);
+/* ================= Strava : compléter l'activité publiée par la montre =================
+   L'utilisateur crée sa propre application Strava (strava.com/settings/api) : le Client Secret
+   reste sur son téléphone. Clé hors du préfixe « cadence- » pour ne pas finir dans les sauvegardes. */
+const SV_KEY = 'strava-auth', SV_REDIRECT = 'cadence://localhost', SV_MARK = '── Cadence ──';
+var SV = (() => { try { return JSON.parse(localStorage.getItem(SV_KEY)) || {}; } catch(e){ return {}; } })();
+if (SV.rename === undefined) SV.rename = true;
+const svSave = () => localStorage.setItem(SV_KEY, JSON.stringify(SV));
+async function svHttp(method, url, data, token){
+  const headers = {'Accept':'application/json'};
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (data) headers['Content-Type'] = 'application/json';
+  const H = plug('CapacitorHttp');
+  let status, body;
+  if (H){ const r = await H.request({method, url, headers, data}); status = r.status; body = typeof r.data === 'string' ? (() => { try { return JSON.parse(r.data); } catch(e){ return r.data; } })() : r.data; }
+  else { const r = await fetch(url, {method, headers, body:data ? JSON.stringify(data) : undefined}); status = r.status; body = await r.json().catch(() => null); }
+  if (status < 200 || status >= 300){
+    const e = new Error((body && body.message) || 'Erreur ' + status); e.status = status; throw e;
+  }
+  return body;
+}
+const svToken = (body) => svHttp('POST', 'https://www.strava.com/oauth/token', Object.assign({client_id:SV.id, client_secret:SV.secret}, body));
+async function svAccess(){
+  if (!SV.refresh) throw new Error('non connecté');
+  if (SV.access && SV.exp && SV.exp * 1000 > Date.now() + 120000) return SV.access;
+  const t = await svToken({grant_type:'refresh_token', refresh_token:SV.refresh});
+  SV.access = t.access_token; SV.refresh = t.refresh_token || SV.refresh; SV.exp = t.expires_at; svSave();
+  return SV.access;
+}
+async function svConnect(){
+  const id = $('svId').value.trim(), secret = $('svSecret').value.trim(), st = $('svStatus');
+  if (!/^\d+$/.test(id) || secret.length < 20){ st.textContent = 'Copie le Client ID (des chiffres) et le Client Secret de ton application Strava.'; return; }
+  const B = plug('Browser');
+  if (!B){ st.textContent = 'Disponible seulement dans l’app Android.'; return; }
+  SV.id = id; SV.secret = secret; SV.state = uid(); svSave();
+  const q = new URLSearchParams({client_id:id, redirect_uri:SV_REDIRECT, response_type:'code', approval_prompt:'auto', scope:'activity:read_all,activity:write', state:SV.state});
+  st.textContent = 'Autorise Cadence dans Strava, puis reviens ici.';
+  try { await B.open({url:'https://www.strava.com/oauth/mobile/authorize?' + q}); }
+  catch(e){ st.textContent = 'Impossible d’ouvrir Strava : ' + (e && e.message || e); }
+}
+async function svCallback(url){
+  if (!url || !url.startsWith(SV_REDIRECT)) return;
+  const B = plug('Browser'); if (B) B.close().catch(() => {});
+  const q = new URL(url.replace(/^cadence:/, 'https:')).searchParams, st = $('svStatus');
+  if (q.get('error')){ st.textContent = 'Connexion annulée dans Strava.'; return; }
+  if (!q.get('code') || q.get('state') !== SV.state){ st.textContent = 'Réponse de Strava invalide. Réessaie.'; return; }
+  if (!/activity:write/.test(q.get('scope') || '') || !/activity:read/.test(q.get('scope') || '')){
+    st.textContent = 'Il faut cocher les deux autorisations (voir et modifier tes activités). Réessaie.'; return;
+  }
+  st.textContent = 'Connexion à Strava…';
+  try {
+    const t = await svToken({code:q.get('code'), grant_type:'authorization_code'});
+    Object.assign(SV, {access:t.access_token, refresh:t.refresh_token, exp:t.expires_at, who:t.athlete ? t.athlete.firstname : ''});
+    delete SV.state; svSave(); svUi();
+    st.textContent = 'Connecté' + (SV.who ? ' : ' + SV.who : '') + '. Tes prochaines séances seront ajoutées à l’activité de ta montre.';
+    svLastRun = 0; svSync(false);
+  } catch(e){ st.textContent = 'Connexion refusée : ' + (e.status === 401 || e.status === 400 ? 'vérifie le Client ID et le Client Secret.' : e.message); }
+}
+function svUi(){
+  const on = !!SV.refresh;
+  $('svSetup').hidden = on; $('svOn').hidden = !on; $('svRename').checked = SV.rename !== false;
+  if (!on && SV.id) $('svId').value = SV.id;
+  if (on && !$('svStatus').textContent) $('svStatus').textContent = 'Connecté' + (SV.who ? ' : ' + SV.who : '') + (SV.last ? '. Dernier envoi : ' + new Date(SV.last).toLocaleString('fr-CA', {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}) : '') + '.';
+}
+/* heure de début / fin d'une séance Cadence (ou de l'activité de la montre associée) */
+/* message du dernier envoi, affiché au-dessus de l'historique */
+function svNote(){ let p = $('svHist'); if (!p){ p = document.createElement('p'); p.id = 'svHist'; p.className = 'hint'; p.setAttribute('aria-live', 'polite'); $('histList').before(p); } p.textContent = $('svStatus').textContent; }
+function svSpan(s){ return s.st && s.en ? {st:s.st, en:s.en} : s.gm && s.gm.st ? {st:s.gm.st, en:s.gm.en} : null; }
+function svText(s){
+  const lines = [SV_MARK, s.name + (s.feel ? ' · ' + FEELS[s.feel] : '')];
+  if (s.rounds > 1) lines.push(s.rounds + ' tours');
+  (s.items || []).forEach(it => { if (it.sets && it.sets.length) lines.push('• ' + it.n + ' : ' + setsText(it)); });
+  lines.push('Enregistré avec Cadence');
+  return lines.join('\n');
+}
+function svDesc(old, s){
+  old = String(old || ''); const i = old.indexOf(SV_MARK);
+  const base = (i >= 0 ? old.slice(0, i) : old).replace(/\s+$/, '');
+  return (base ? base + '\n\n' : '') + svText(s);
+}
+let svBusy = false, svLastRun = 0;
+/* only : une séance précise (bouton de l'historique) ; sinon les séances des 7 derniers jours pas encore envoyées */
+async function svSync(manual, only){
+  const st = $('svStatus');
+  if (!SV.refresh || svBusy) return;
+  if (!manual && Date.now() - svLastRun < 120000) return;
+  const now = Date.now();
+  const todo = only ? [only] : S.sessions.filter(s => !s.src && !s.sv && !s.ex && svSpan(s) && now - svSpan(s).en < 7 * DAY);
+  if (!todo.length){ if (manual) st.textContent = 'Rien à envoyer : toutes tes séances récentes sont déjà sur Strava.'; return; }
+  svBusy = true; svLastRun = now;
+  if (manual) st.textContent = 'Recherche des activités sur Strava…';
+  try {
+    const tok = await svAccess();
+    const after = Math.floor(Math.min(...todo.map(s => svSpan(s).st)) / 1000) - 6 * 3600;
+    const acts = await svHttp('GET', 'https://www.strava.com/api/v3/athlete/activities?per_page=100&after=' + after, null, tok);
+    const spans = (acts || []).map(a => { const t = Date.parse(a.start_date); return {a, st:t, en:t + (a.elapsed_time || 0) * 1000}; });
+    const sent = [], missing = [];
+    for (const s of todo){
+      const m = spans.find(x => hcOverlap(svSpan(s), x));
+      if (!m){ missing.push(s); continue; }
+      const full = await svHttp('GET', 'https://www.strava.com/api/v3/activities/' + m.a.id, null, tok);
+      const upd = {description:svDesc(full && full.description, s)};
+      if (SV.rename !== false) upd.name = s.name;
+      await svHttp('PUT', 'https://www.strava.com/api/v3/activities/' + m.a.id, upd, tok);
+      s.sv = m.a.id; sent.push(s);
+    }
+    if (sent.length){ SV.last = now; svSave(); saveAll(); if ($('player').hidden && $('editor').hidden) route(); }
+    const parts = [];
+    if (sent.length) parts.push((sent.length === 1 ? '1 séance ajoutée' : sent.length + ' séances ajoutées') + ' sur Strava : ' + sent.map(s => s.name).join(', '));
+    if (missing.length && (manual || only)) parts.push((missing.length === 1 ? 'Aucune activité Strava trouvée à l’heure de « ' + missing[0].name + ' »' : missing.length + ' séances sans activité Strava à la même heure') + '. Ta montre l’a-t-elle déjà envoyée ?');
+    if (parts.length) st.textContent = parts.join('. ') + '.';
+    else if (manual) st.textContent = 'À jour.';
+  } catch(e){
+    if (e.status === 401){ st.textContent = 'Strava a refusé l’accès. Déconnecte-toi puis reconnecte-toi.'; }
+    else st.textContent = 'Envoi impossible : ' + (e && e.message || e);
+  } finally { svBusy = false; }
+}
+$('svConnect').addEventListener('click', svConnect);
+$('svNow').addEventListener('click', () => svSync(true));
+$('svRename').addEventListener('change', e => { SV.rename = e.target.checked; svSave(); });
+armButton($('svOff'), 'Sûr ? Déconnecter', () => {
+  const tok = SV.access;
+  if (tok) svHttp('POST', 'https://www.strava.com/oauth/deauthorize', null, tok).catch(() => {});
+  SV = {id:SV.id, rename:SV.rename}; svSave(); $('svStatus').textContent = 'Déconnecté de Strava.'; svUi();
+});
+{ const A = plug('App');
+  if (A){
+    A.addListener('appUrlOpen', e => svCallback(e && e.url));
+    A.getLaunchUrl().then(r => { if (r && r.url) svCallback(r.url); }).catch(() => {});
+  } }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !P) setTimeout(() => svSync(false), 4000); });
+svUi();
+setTimeout(() => svSync(false), 5000);
 $('bkLoad').addEventListener('click', () => { $('bkFile').value = ''; $('bkFile').click(); });
 $('bkFile').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if (f) bkRead(f); });
 $('newProg').addEventListener('click', () => openEditor(null, false));
