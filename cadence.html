@@ -155,6 +155,7 @@ button:disabled{opacity:.45;cursor:default}
 #histList li{flex-wrap:wrap}
 #histList li > div:first-child{flex:1}
 .hacts{display:flex;gap:6px;flex-shrink:0}
+.svAuto{margin-top:10px}.svAuto summary{cursor:pointer;font-weight:600;padding:6px 0}
 .svSteps{margin:8px 0 10px;padding-left:20px}.svSteps li{margin:4px 0}
 .hpick{flex-basis:100%;display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:var(--raised)}
 .hpick button{justify-content:flex-start;text-align:left;width:100%;font-weight:400}
@@ -400,8 +401,10 @@ fieldset:disabled{opacity:.55}
     </section>
     <section class="card">
       <h2 class="sec">Strava</h2>
-      <p class="hint">Ta montre publie déjà l’activité sur Strava. Cadence y ajoute le détail de ta séance : exercices, séries et charges, dans la description.</p>
-      <div id="svSetup">
+      <p class="hint">Ta montre publie déjà l’activité sur Strava. Pour y ajouter le détail de ta séance : dans Progrès → Historique, touche <strong>Copier</strong>, puis dans Strava ouvre l’activité → Modifier, et colle le texte dans la description.</p>
+      <details id="svSetup" class="svAuto">
+        <summary>Envoi automatique (abonnement Strava requis)</summary>
+        <p class="hint">Depuis juin 2026, Strava réserve son API aux abonnés. Si tu es abonné, Cadence peut remplir la description tout seul.</p>
         <ol class="hint svSteps">
           <li>Sur un ordinateur, ouvre <strong>strava.com/settings/api</strong> et crée une application (nom : Cadence, site web : n’importe lequel).</li>
           <li>Dans « Authorization Callback Domain », écris <strong>localhost</strong>.</li>
@@ -410,7 +413,7 @@ fieldset:disabled{opacity:.55}
         <label class="field">Client ID<input type="text" id="svId" inputmode="numeric" autocomplete="off"></label>
         <label class="field">Client Secret<input type="password" id="svSecret" autocomplete="off"></label>
         <div class="row-btns"><button type="button" class="primary" id="svConnect">Connecter</button></div>
-      </div>
+      </details>
       <div id="svOn" hidden>
         <label class="opt" for="svRename"><div>Renommer l’activité<small>L’activité Strava prend le nom de ta séance (ex. « Jambes » au lieu de « Musculation »).</small></div>
           <span class="sw"><input type="checkbox" id="svRename"><span></span></span></label>
@@ -1121,6 +1124,17 @@ function renderProgress(){
     li.innerHTML = `<div><div class="t"><span class="pill t-${s.type}">${TYPES[s.type].l}</span><strong>${esc(s.name)}</strong></div>
       <small>${fmtDate(s.date)} · ${s.type === 'sport' || s.src ? esc(sportLine(s)) : s.dur + ' min' + (s.feel ? ' · ' + FEELS[s.feel] : '')}${s.gm ? ' · ' + esc(gmLine(s.gm)) : ''}${s.sv ? ' · ✓ Strava' : ''}${s.ex ? ' · exemple' : ''}</small></div>`;
     const acts = document.createElement('div'); acts.className = 'hacts';
+    if (!s.src && !s.ex && (s.items || []).some(it => it.sets && it.sets.length)){
+      const cp = document.createElement('button'); cp.type = 'button'; cp.className = 'small'; cp.textContent = 'Copier';
+      cp.title = 'Copier le détail de la séance pour la description Strava';
+      cp.addEventListener('click', async () => {
+        const ok = await copyText(svText(s).replace(SV_MARK + '\n', ''));
+        cp.textContent = ok ? 'Copié ✓' : 'Échec'; setTimeout(() => { cp.textContent = 'Copier'; }, 2500);
+        $('svStatus').textContent = ok ? 'Copié. Dans Strava : ouvre l’activité → Modifier, puis colle dans la description.' : 'La copie a échoué sur cet appareil.';
+        svNote();
+      });
+      acts.appendChild(cp);
+    }
     if (SV && SV.refresh && !s.src && !s.ex && svSpan(s)){
       const sb = document.createElement('button'); sb.type = 'button'; sb.className = 'small'; sb.textContent = s.sv ? 'Renvoyer' : 'Strava';
       sb.title = 'Ajouter le détail de cette séance à l’activité Strava de la même heure';
@@ -2250,6 +2264,13 @@ function svText(s){
   (s.items || []).forEach(it => { if (it.sets && it.sets.length) lines.push('• ' + it.n + ' : ' + setsText(it)); });
   lines.push('Enregistré avec Cadence');
   return lines.join('\n');
+}
+async function copyText(t){
+  try { await navigator.clipboard.writeText(t); return true; } catch(e){}
+  const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;opacity:0';
+  document.body.appendChild(ta); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch(e){}
+  ta.remove(); return ok;
 }
 function svDesc(old, s){
   old = String(old || ''); const i = old.indexOf(SV_MARK);
