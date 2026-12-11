@@ -518,6 +518,21 @@ fieldset:disabled{opacity:.55}
     <section class="card kcal-card" id="mSummary"></section>
     <div id="mSlots" style="display:flex;flex-direction:column;gap:12px"></div>
     <section class="card" style="display:flex;flex-direction:column;gap:10px">
+      <h2 class="sec" style="margin:0">Photo de mon assiette</h2>
+      <p class="hint">Prends ton repas en photo : l’IA reconnaît les aliments et estime les portions, les calories et les protéines. Tu peux corriger avant d’ajouter.</p>
+      <label class="field">Précision (facultatif)<input type="text" id="aiHint" placeholder="Ex. : grosse portion, sauce à part, lait 2 %"></label>
+      <button type="button" class="go" id="aiShot" style="background:var(--ink);border-color:var(--ink);color:var(--bg)">Prendre une photo</button>
+      <input type="file" id="aiFile" accept="image/*" capture="environment" hidden>
+      <p class="hint" id="aiMsg" aria-live="polite"></p>
+      <div id="aiResult"></div>
+      <details id="aiKeyBox" class="svAuto">
+        <summary>Clé API Claude</summary>
+        <p class="hint">L’analyse passe par Claude, l’IA d’Anthropic. Crée une clé sur <strong>platform.claude.com</strong> → API Keys (paiement à l’usage, environ 1 à 2 ¢ par photo). La clé reste sur ce téléphone et n’est pas incluse dans les sauvegardes.</p>
+        <label class="field">Clé API<input type="password" id="aiKey" autocomplete="off" placeholder="sk-ant-…"></label>
+        <div class="row-btns"><button type="button" id="aiKeySave">Enregistrer la clé</button></div>
+      </details>
+    </section>
+    <section class="card" style="display:flex;flex-direction:column;gap:10px">
       <h2 class="sec" style="margin:0">Scanner un produit</h2>
       <p class="hint">Scanne le code-barres d’un produit emballé. Les valeurs viennent d’Open Food Facts, une base gratuite et ouverte.</p>
       <button type="button" class="go" id="bcScan" style="background:var(--ink);border-color:var(--ink);color:var(--bg)">Scanner un code-barres</button>
@@ -1560,6 +1575,128 @@ function renderBC(){
   });
   upd();
 }
+
+/* ================= PHOTO DE L'ASSIETTE (Claude, vision) =================
+   La clé API de l'utilisateur reste sur le téléphone : clé localStorage hors du préfixe « cadence- »,
+   donc absente des sauvegardes. Appel en HTTP natif (CapacitorHttp) dans l'app, fetch dans l'aperçu web. */
+const AI_KEY = 'claude-api-key', AI_MODEL = 'claude-opus-5-5';
+const AI_SCHEMA = {type:'object', additionalProperties:false, required:['plat', 'items', 'confiance', 'note'], properties:{
+  plat:{type:'string', description:'Nom court du repas'},
+  items:{type:'array', items:{type:'object', additionalProperties:false, required:['n', 'g', 'k', 'p', 'c', 'f'], properties:{
+    n:{type:'string', description:'Aliment'}, g:{type:'number', description:'Portion estimée en grammes (ou ml)'},
+    k:{type:'number', description:'kcal de la portion'}, p:{type:'number', description:'Protéines (g)'},
+    c:{type:'number', description:'Glucides (g)'}, f:{type:'number', description:'Lipides (g)'}}}},
+  confiance:{type:'string', enum:['haute', 'moyenne', 'basse']},
+  note:{type:'string', description:'Remarque courte pour l’utilisateur, ou chaîne vide'}}};
+const AI_PROMPT = 'Tu es nutritionniste. Sur la photo, identifie chaque aliment ou boisson visible, estime la portion réellement présente '
+  + '(en grammes, ou en ml pour un liquide) en t’aidant de la taille de l’assiette, des ustensiles et des emballages, puis donne pour cette portion '
+  + 'les calories, protéines, glucides et lipides, selon des valeurs nutritives courantes (Fichier canadien sur les éléments nutritifs, USDA). '
+  + 'Compte les huiles, sauces et garnitures visibles. Noms courts en français, comme au Québec. '
+  + 'Si la photo ne montre pas de nourriture, renvoie une liste vide et explique-le dans note. '
+  + 'Dans note, signale en une phrase ce qui est incertain (portion cachée, sauce, mode de cuisson), sinon laisse-la vide.';
+let AI = null;
+const aiKey = () => localStorage.getItem(AI_KEY) || '';
+/* photo réduite à 1024 px max, en JPEG : assez pour reconnaître les aliments, léger à envoyer */
+function aiShrink(file){
+  return new Promise((ok, ko) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const s = Math.min(1, 1024 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      ok(c.toDataURL('image/jpeg', .82));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); ko(new Error('image illisible')); };
+    img.src = url;
+  });
+}
+async function aiCall(dataUrl, hint){
+  const body = {
+    model:AI_MODEL, max_tokens:8000, fallbacks:'default',
+    output_config:{effort:'low', format:{type:'json_schema', schema:AI_SCHEMA}},
+    messages:[{role:'user', content:[
+      {type:'image', source:{type:'base64', media_type:'image/jpeg', data:dataUrl.split(',')[1]}},
+      {type:'text', text:AI_PROMPT + (hint ? '\nPrécision de l’utilisateur : ' + hint : '')}]}]};
+  const headers = {'content-type':'application/json', 'x-api-key':aiKey(), 'anthropic-version':'2026-10-21',
+    'anthropic-beta':'server-side-fallback-2026-07-01', 'anthropic-dangerous-direct-browser-access':'true'};
+  const H = plug('CapacitorHttp'), url = 'https://api.anthropic.com/v1/messages';
+  let status, res;
+  if (H){ const r = await H.request({method:'POST', url, headers, data:body, connectTimeout:60000, readTimeout:120000}); status = r.status; res = typeof r.data === 'string' ? JSON.parse(r.data) : r.data; }
+  else { const r = await fetch(url, {method:'POST', headers, body:JSON.stringify(body)}); status = r.status; res = await r.json().catch(() => null); }
+  if (status !== 200){ const e = new Error((res && res.error && res.error.message) || 'Erreur ' + status); e.status = status; throw e; }
+  if (res.stop_reason === 'refusal') throw new Error('L’IA a refusé d’analyser cette photo.');
+  if (res.stop_reason === 'max_tokens') throw new Error('Réponse incomplète. Réessaie.');
+  const t = (res.content || []).find(b => b.type === 'text');
+  if (!t) throw new Error('Réponse vide. Réessaie.');
+  return JSON.parse(t.text);
+}
+async function aiAnalyze(file){
+  const msg = $('aiMsg'); $('aiResult').innerHTML = '';
+  msg.textContent = 'Analyse de la photo… (10 à 30 secondes)'; $('aiShot').disabled = true;
+  try {
+    const img = await aiShrink(file), r = await aiCall(img, $('aiHint').value.trim());
+    if (!r.items || !r.items.length){ msg.textContent = r.note || 'Aucun aliment reconnu sur cette photo.'; return; }
+    AI = {img, plat:r.plat || 'Repas', conf:r.confiance, note:r.note || '',
+      items:r.items.map(i => ({n:i.n, g0:Math.max(1, i.g || 0), g:Math.round(i.g || 0), k:i.k || 0, p:i.p || 0, c:i.c || 0, f:i.f || 0, on:true}))};
+    msg.textContent = ''; aiRender();
+  } catch(e){
+    msg.textContent = e.status === 401 ? 'Clé API refusée. Vérifie-la dans « Clé API Claude ».'
+      : e.status === 400 && /credit|balance/i.test(e.message) ? 'Ton compte Claude n’a plus de crédit. Ajoute du crédit sur platform.claude.com.'
+      : e.status === 429 || e.status === 529 ? 'Le service est occupé. Réessaie dans un moment.'
+      : NATIVE ? 'Analyse impossible : ' + e.message : 'Analyse impossible dans cet aperçu web (' + e.message + '). Elle fonctionne dans l’app Android.';
+  } finally { $('aiShot').disabled = false; }
+}
+/* valeurs d'un aliment pour la portion choisie (proportionnelles à la portion estimée par l'IA) */
+const aiScaled = i => { const x = i.g / i.g0; return {k:i.k * x, p:i.p * x, c:i.c * x, f:i.f * x}; };
+function aiRender(){
+  const CONF = {haute:'Estimation fiable', moyenne:'Estimation moyenne', basse:'Estimation incertaine'};
+  $('aiResult').innerHTML = `<div class="bc">
+    <div style="display:flex;gap:12px;align-items:center"><img src="${AI.img}" alt="" style="width:72px;height:72px;object-fit:cover;border-radius:10px;flex-shrink:0">
+      <div><h3>${esc(AI.plat)}</h3><span class="hint">${CONF[AI.conf] || ''}${AI.note ? ' · ' + esc(AI.note) : ''}</span></div></div>
+    <div id="aiItems" style="display:flex;flex-direction:column;gap:6px"></div>
+    <div class="fgrid">
+      <label class="field" style="grid-column:1/-1">Nom du repas<input type="text" id="aiName" value="${esc(AI.plat)}"></label>
+      <label class="field">Moment<select id="aiSlot">${SLOTS.map(([s, l]) => `<option value="${s}" ${s === slotNow() ? 'selected' : ''}>${s === 'col' ? 'Collation' : l}</option>`).join('')}</select></label>
+    </div>
+    <p class="hint" id="aiTot" style="margin:0"></p>
+    <div class="row-btns" style="margin-top:0"><button type="button" id="aiCancel">Annuler</button><button type="button" class="primary" id="aiAdd">Ajouter à ma journée</button></div>
+  </div>`;
+  $('aiItems').innerHTML = AI.items.map((i, x) => `<label class="opt" style="gap:8px"><input type="checkbox" data-on="${x}" ${i.on ? 'checked' : ''}>
+    <div style="flex:1;min-width:0">${esc(i.n)}<small id="aiV${x}"></small></div>
+    <input type="number" data-g="${x}" value="${i.g}" min="0" inputmode="numeric" style="width:76px;text-align:center" aria-label="Portion de ${esc(i.n)} en grammes"><span class="hint">g</span></label>`).join('');
+  const upd = () => {
+    let k = 0, p = 0;
+    AI.items.forEach((i, x) => { const v = aiScaled(i); $('aiV' + x).textContent = Math.round(v.k) + ' kcal · ' + Math.round(v.p) + ' g prot.'; if (i.on){ k += v.k; p += v.p; } });
+    $('aiTot').innerHTML = `Total : <strong>${Math.round(k)} kcal</strong> · ${Math.round(p)} g de protéines`;
+  };
+  $('aiItems').querySelectorAll('[data-on]').forEach(c => c.addEventListener('change', () => { AI.items[+c.dataset.on].on = c.checked; upd(); }));
+  $('aiItems').querySelectorAll('[data-g]').forEach(c => c.addEventListener('input', () => { AI.items[+c.dataset.g].g = Math.max(0, +c.value || 0); upd(); }));
+  $('aiCancel').addEventListener('click', () => { AI = null; $('aiResult').innerHTML = ''; });
+  $('aiAdd').addEventListener('click', () => {
+    const on = AI.items.filter(i => i.on && i.g > 0);
+    if (!on.length){ $('aiMsg').textContent = 'Coche au moins un aliment.'; return; }
+    const sum = key => on.reduce((a, i) => a + aiScaled(i)[key], 0), slot = $('aiSlot').value, r1 = v => Math.round(v * 10) / 10;
+    const fd = {id:'u' + uid(), slot, n:($('aiName').value.trim() || AI.plat) + ' (photo)', k:Math.round(sum('k')), p:Math.round(sum('p')), c:r1(sum('c')), f:r1(sum('f')),
+      ai:on.map(i => i.n + ' ' + Math.round(i.g) + ' g').join(', ')};
+    S.foods.unshift(fd); AI = null; $('aiResult').innerHTML = ''; $('aiHint').value = '';
+    editPlan(p => { p[slot] = (p[slot] || []).concat({id:fd.id, q:1}); });
+    $('aiMsg').textContent = 'Ajouté ' + {dej:'au déjeuner', din:'au dîner', sou:'au souper', col:'aux collations'}[slot] + ' : ' + fd.k + ' kcal. Le repas est aussi gardé dans tes repas perso.';
+  });
+  upd();
+}
+$('aiShot').addEventListener('click', () => {
+  if (!aiKey()){ $('aiKeyBox').open = true; $('aiMsg').textContent = 'Ajoute d’abord ta clé API Claude (ci-dessous).'; $('aiKey').focus(); return; }
+  $('aiFile').value = ''; $('aiFile').click();
+});
+$('aiFile').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if (f) aiAnalyze(f); });
+$('aiKeySave').addEventListener('click', () => {
+  const k = $('aiKey').value.trim();
+  if (k && !/^sk-ant-/.test(k)){ $('aiMsg').textContent = 'Une clé API Claude commence par « sk-ant- ».'; return; }
+  if (k) localStorage.setItem(AI_KEY, k); else localStorage.removeItem(AI_KEY);
+  $('aiKey').value = ''; $('aiKey').placeholder = k ? 'Clé enregistrée (••••' + k.slice(-4) + ')' : 'sk-ant-…';
+  $('aiKeyBox').open = false; $('aiMsg').textContent = k ? 'Clé enregistrée. Tu peux prendre ton repas en photo.' : 'Clé supprimée.';
+});
+if (aiKey()) $('aiKey').placeholder = 'Clé enregistrée (••••' + aiKey().slice(-4) + ')';
 
 /* ================= SPORT ================= */
 const sportList = () => S.sportsCustom.map(n => [n, [4, 6, 8]]).concat(SPORTS);
