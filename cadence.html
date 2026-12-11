@@ -2131,7 +2131,7 @@ function hcCandidates(c){
   return S.sessions.filter(i => i.src && Math.abs(pd(i.date).getTime() - d) <= DAY);
 }
 const gmLine = g => [g.kcal ? g.kcal + ' kcal' : '', g.hr ? '♥ ' + g.hr + ' bpm' : '', '+ ' + (g.src || 'montre')].filter(Boolean).join(' · ');
-let hcBusy = false, hcLastRun = 0;
+let hcBusy = false, hcLastRun = 0, hcReady = false;
 async function hcSync(manual){
   const H = HEALTH(), st = $('hcStatus');
   if (!H || !HC.on || hcBusy) return;
@@ -2139,6 +2139,12 @@ async function hcSync(manual){
   hcBusy = true; hcLastRun = Date.now();
   if (manual) st.textContent = 'Recherche de nouveaux entraînements…';
   try {
+    /* le plugin ne crée son client Health Connect que dans isHealthAvailable() : à appeler une fois par lancement */
+    if (!hcReady){
+      const a = await H.isHealthAvailable();
+      if (!a || !a.available){ st.textContent = 'Health Connect n’est pas disponible sur ce téléphone.'; return; }
+      hcReady = true;
+    }
     const now = new Date(), from = HC.last ? new Date(new Date(HC.last).getTime() - 3 * DAY) : new Date(now.getTime() - 30 * DAY);
     const r = await H.queryWorkouts({startDate:from.toISOString(), endDate:now.toISOString(), includeHeartRate:true, includeRoute:false, includeSteps:false});
     const added = hcMerge((r && r.workouts) || []);
