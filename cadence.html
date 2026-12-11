@@ -519,17 +519,32 @@ fieldset:disabled{opacity:.55}
     <div id="mSlots" style="display:flex;flex-direction:column;gap:12px"></div>
     <section class="card" style="display:flex;flex-direction:column;gap:10px">
       <h2 class="sec" style="margin:0">Photo de mon assiette</h2>
-      <p class="hint">Prends ton repas en photo : l’IA reconnaît les aliments et estime les portions, les calories et les protéines. Tu peux corriger avant d’ajouter.</p>
-      <label class="field">Précision (facultatif)<input type="text" id="aiHint" placeholder="Ex. : grosse portion, sauce à part, lait 2 %"></label>
-      <button type="button" class="go" id="aiShot" style="background:var(--ink);border-color:var(--ink);color:var(--bg)">Prendre une photo</button>
-      <input type="file" id="aiFile" accept="image/*" capture="environment" hidden>
+      <p class="hint">Prends ton repas en photo dans l’app Claude (ton forfait Pro suffit) : l’IA reconnaît les aliments et estime les portions, les calories et les protéines. Tu peux corriger avant d’ajouter.</p>
+      <button type="button" class="go" id="aiOpen" style="background:var(--ink);border-color:var(--ink);color:var(--bg)">Ouvrir ma discussion Claude</button>
+      <p class="hint" style="margin:0">Dans Claude, touche l’appareil photo, photographie ton assiette et envoie. Copie la réponse de Claude, puis reviens ici.</p>
+      <textarea id="aiPasteBox" rows="2" placeholder="Colle ici la réponse de Claude (ou touche le bouton)" aria-label="Réponse de Claude"></textarea>
+      <button type="button" id="aiPaste">Coller la réponse</button>
       <p class="hint" id="aiMsg" aria-live="polite"></p>
       <div id="aiResult"></div>
+      <details id="aiProSetup" class="svAuto">
+        <summary>Préparer ma discussion Claude (une fois)</summary>
+        <ol class="hint svSteps">
+          <li>Touche « Copier la consigne ».</li>
+          <li>Dans l’app Claude, commence une nouvelle discussion, colle la consigne et envoie-la.</li>
+          <li>Ouvre cette discussion sur <strong>claude.ai</strong> dans un navigateur, copie l’adresse (elle commence par claude.ai/chat/) et colle-la ci-dessous.</li>
+        </ol>
+        <div class="row-btns"><button type="button" id="aiCopyPrompt">Copier la consigne</button></div>
+        <label class="field">Lien de la discussion<input type="url" id="aiChatUrl" autocomplete="off" placeholder="https://claude.ai/chat/…"></label>
+        <div class="row-btns"><button type="button" class="primary" id="aiChatSave">Enregistrer le lien</button></div>
+      </details>
       <details id="aiKeyBox" class="svAuto">
-        <summary>Clé API Claude</summary>
-        <p class="hint">L’analyse passe par Claude, l’IA d’Anthropic. Crée une clé sur <strong>platform.claude.com</strong> → API Keys (paiement à l’usage, environ 1 à 2 ¢ par photo). La clé reste sur ce téléphone et n’est pas incluse dans les sauvegardes.</p>
+        <summary>Analyse en un geste avec une clé API (payant)</summary>
+        <p class="hint">Sans passer par l’app Claude : Cadence envoie la photo directement à l’IA. Il faut une clé API créée sur <strong>platform.claude.com</strong> → API Keys (paiement à l’usage, environ 1 à 2 ¢ par photo, séparé du forfait Pro). La clé reste sur ce téléphone et n’est pas incluse dans les sauvegardes.</p>
         <label class="field">Clé API<input type="password" id="aiKey" autocomplete="off" placeholder="sk-ant-…"></label>
         <div class="row-btns"><button type="button" id="aiKeySave">Enregistrer la clé</button></div>
+        <label class="field">Précision (facultatif)<input type="text" id="aiHint" placeholder="Ex. : grosse portion, sauce à part, lait 2 %"></label>
+        <button type="button" class="go" id="aiShot">Prendre une photo</button>
+        <input type="file" id="aiFile" accept="image/*" capture="environment" hidden>
       </details>
     </section>
     <section class="card" style="display:flex;flex-direction:column;gap:10px">
@@ -1651,7 +1666,7 @@ const aiScaled = i => { const x = i.g / i.g0; return {k:i.k * x, p:i.p * x, c:i.
 function aiRender(){
   const CONF = {haute:'Estimation fiable', moyenne:'Estimation moyenne', basse:'Estimation incertaine'};
   $('aiResult').innerHTML = `<div class="bc">
-    <div style="display:flex;gap:12px;align-items:center"><img src="${AI.img}" alt="" style="width:72px;height:72px;object-fit:cover;border-radius:10px;flex-shrink:0">
+    <div style="display:flex;gap:12px;align-items:center">${AI.img ? `<img src="${AI.img}" alt="" style="width:72px;height:72px;object-fit:cover;border-radius:10px;flex-shrink:0">` : ''}
       <div><h3>${esc(AI.plat)}</h3><span class="hint">${CONF[AI.conf] || ''}${AI.note ? ' · ' + esc(AI.note) : ''}</span></div></div>
     <div id="aiItems" style="display:flex;flex-direction:column;gap:6px"></div>
     <div class="fgrid">
@@ -1696,6 +1711,52 @@ $('aiKeySave').addEventListener('click', () => {
   $('aiKey').value = ''; $('aiKey').placeholder = k ? 'Clé enregistrée (••••' + k.slice(-4) + ')' : 'sk-ant-…';
   $('aiKeyBox').open = false; $('aiMsg').textContent = k ? 'Clé enregistrée. Tu peux prendre ton repas en photo.' : 'Clé supprimée.';
 });
+/* mode « app Claude » (forfait Pro) : la photo est envoyée dans une discussion Claude préparée avec la consigne,
+   la réponse JSON est recollée ici. Le lien de la discussion est gardé hors des sauvegardes, comme la clé. */
+const AI_CHAT = 'claude-chat-url';
+const AI_CONSIGNE = AI_PROMPT + '\n\nPour toute cette discussion : à chaque photo de repas que je t’envoie (parfois avec une précision), '
+  + 'réponds uniquement avec un bloc JSON, sans autre texte, de cette forme :\n'
+  + '{"plat":"…","confiance":"haute|moyenne|basse","note":"…","items":[{"n":"aliment","g":150,"k":250,"p":30,"c":10,"f":8}]}\n'
+  + 'g = portion en grammes (ou ml), k = kcal, p = protéines, c = glucides, f = lipides (en grammes), pour la portion. '
+  + 'Réponds seulement « Prêt » à ce message.';
+const aiChat = () => localStorage.getItem(AI_CHAT) || '';
+function aiFromText(t){
+  t = String(t || ''); const a = t.indexOf('{'), b = t.lastIndexOf('}');
+  if (a < 0 || b <= a) throw new Error('Je ne trouve pas la réponse de Claude dans ce texte. Copie tout son message.');
+  let r; try { r = JSON.parse(t.slice(a, b + 1)); } catch(e){ throw new Error('La réponse de Claude est incomplète. Copie tout son message.'); }
+  const items = (Array.isArray(r.items) ? r.items : []).filter(i => i && i.n).map(i => ({n:String(i.n), g:+i.g || 0, k:+i.k || 0, p:+i.p || 0, c:+i.c || 0, f:+i.f || 0}));
+  return {plat:String(r.plat || 'Repas'), confiance:r.confiance, note:String(r.note || ''), items};
+}
+function aiShow(r, img){
+  if (!r.items.length){ $('aiMsg').textContent = r.note || 'Aucun aliment reconnu.'; return; }
+  AI = {img, plat:r.plat || 'Repas', conf:r.confiance, note:r.note || '',
+    items:r.items.map(i => ({n:i.n, g0:Math.max(1, i.g || 0), g:Math.round(i.g || 0), k:i.k || 0, p:i.p || 0, c:i.c || 0, f:i.f || 0, on:true}))};
+  $('aiMsg').textContent = ''; aiRender();
+}
+$('aiOpen').addEventListener('click', () => {
+  const u = aiChat();
+  if (!u){ $('aiProSetup').open = true; $('aiMsg').textContent = 'Prépare d’abord ta discussion Claude (ci-dessous), une seule fois.'; return; }
+  $('aiPasteBox').value = ''; $('aiResult').innerHTML = ''; $('aiMsg').textContent = '';
+  /* dans l'app, Capacitor confie les liens externes à Android : l'app Claude s'ouvre si elle gère les liens claude.ai, sinon le navigateur */
+  if (NATIVE) location.href = u; else window.open(u, '_blank', 'noopener');
+});
+$('aiPaste').addEventListener('click', async () => {
+  let t = $('aiPasteBox').value.trim();
+  if (!t){ try { t = (await navigator.clipboard.readText()).trim(); $('aiPasteBox').value = t; } catch(e){} }
+  if (!t){ $('aiMsg').textContent = 'Fais un appui long dans la case ci-dessus, puis « Coller ».'; $('aiPasteBox').focus(); return; }
+  try { aiShow(aiFromText(t), null); $('aiPasteBox').value = ''; } catch(e){ AI = null; $('aiResult').innerHTML = ''; $('aiMsg').textContent = e.message; }
+});
+$('aiCopyPrompt').addEventListener('click', async () => {
+  const ok = await copyText(AI_CONSIGNE);
+  $('aiMsg').textContent = ok ? 'Consigne copiée. Colle-la dans une nouvelle discussion de l’app Claude et envoie-la.' : 'La copie a échoué sur cet appareil.';
+});
+$('aiChatSave').addEventListener('click', () => {
+  const u = $('aiChatUrl').value.trim();
+  if (u && !/^https:\/\/claude\.ai\/(chat|project)\/[\w-]+/.test(u)){ $('aiMsg').textContent = 'Le lien doit commencer par https://claude.ai/chat/'; return; }
+  if (u) localStorage.setItem(AI_CHAT, u); else localStorage.removeItem(AI_CHAT);
+  $('aiProSetup').open = false; $('aiMsg').textContent = u ? 'Lien enregistré. « Ouvrir ma discussion Claude » t’y amènera chaque fois.' : 'Lien supprimé.';
+});
+$('aiChatUrl').value = aiChat();
 if (aiKey()) $('aiKey').placeholder = 'Clé enregistrée (••••' + aiKey().slice(-4) + ')';
 
 /* ================= SPORT ================= */
